@@ -82,6 +82,7 @@ export class ClientsService {
           clientId: true,
           totalAmount: true,
           InvoicePayment: {
+            where: { payment: { deleted: false } },
             select: {
               amount: true,
             },

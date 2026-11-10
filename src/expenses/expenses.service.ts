@@ -182,6 +182,7 @@ export class ExpensesService {
           InvoicePayment: {
             some: {
               payment: {
+                deleted: false,
                 paymentDate: { gte: startDate, lte: endDate },
               },
             },
@@ -199,9 +200,10 @@ export class ExpensesService {
           client: { select: { id: true, name: true } },
           invoiceItems: { include: { product: true } },
           InvoicePayment: {
+            where: { payment: { deleted: false } },
             select: {
               amount: true,
-              payment: { select: { type: true } },
+              payment: { select: { type: true, deleted: true } },
             },
           },
         },

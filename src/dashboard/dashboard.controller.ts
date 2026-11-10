@@ -7,9 +7,11 @@ import {
   Query,
   Param,
   NotFoundException,
+  BadRequestException,
 } from '@nestjs/common';
 import { DashboardService } from './dashboard.service';
 import { DashboardExcel } from 'src/dto/base.dto';
+import { ReconciliationFilterDTO } from './reconciliation.dto';
 import { FastifyReply } from 'fastify';
 
 @Controller('dashboard')
@@ -65,6 +67,53 @@ export class DashboardController {
     return buffer;
   }
 
+  @Get('/reconciliation')
+  async getReconciliation(
+    @Query('type') type = 'Cafe',
+    @Query('startDate') startDate: string,
+    @Query('endDate') endDate: string,
+    @Query('manualBultos') manualBultos?: string,
+    @Query('manualMoney') manualMoney?: string,
+  ) {
+    if (!startDate || !endDate) {
+      throw new BadRequestException('startDate y endDate son requeridos.');
+    }
+
+    return this.dashboardService.getReconciliation({
+      type,
+      startDate,
+      endDate,
+      manualBultos:
+        manualBultos !== undefined && manualBultos !== ''
+          ? Number(manualBultos)
+          : undefined,
+      manualMoney:
+        manualMoney !== undefined && manualMoney !== ''
+          ? Number(manualMoney)
+          : undefined,
+    });
+  }
+
+  @Post('/reconciliation/export')
+  async exportReconciliation(
+    @Body() filter: ReconciliationFilterDTO,
+    @Res({ passthrough: true }) res: FastifyReply,
+  ) {
+    const buffer =
+      await this.dashboardService.generateReconciliationExcel(filter);
+
+    res.header(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.header(
+      'Content-Disposition',
+      `attachment; filename="conciliacion-${filter.type}-${filter.startDate}.xlsx"`,
+    );
+
+    return buffer;
+  }
+
   @Get('/snapshots')
   async getSnapshots(
     @Query('type') type?: string,
@@ -100,5 +149,22 @@ export class DashboardController {
   @Get('/snapshots/execute')
   async generateWeeklySnapshots() {
     return await this.dashboardService.generateWeeklySnapshots();
+  }
+
+  /**
+   * Regenera el snapshot de una semana concreta. Util para volver a generar
+   * semanas que se congelaron antes de la carga del lunes.
+   */
+  @Post('/snapshots/regenerate')
+  async regenerateWeeklySnapshots(
+    @Body() body: { startDate?: string; endDate?: string },
+  ) {
+    if (!body?.startDate || !body?.endDate) {
+      throw new BadRequestException('startDate y endDate son requeridos.');
+    }
+    return await this.dashboardService.generateWeeklySnapshots(
+      body.startDate,
+      body.endDate,
+    );
   }
 }

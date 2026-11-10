@@ -3,14 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { DashboardExcel } from 'src/dto/base.dto';
 import { PrismaService } from 'src/prisma/prisma.service';
 
-import {
-  format,
-  eachDayOfInterval,
-  addDays,
-  startOfDay,
-  endOfDay,
-  subDays,
-} from 'date-fns';
+import { format, eachDayOfInterval } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { InvoicesService } from 'src/invoices/invoices.service';
 import { InvoiceStatistics } from 'src/invoices/invoice.dto';
@@ -23,6 +16,8 @@ import {
   startOfDayUtc,
   startOfNextDayUtc,
 } from 'src/common/date-utils';
+import { ReconciliationService } from './reconciliation.service';
+import { ReconciliationFilter } from './reconciliation.dto';
 
 const SNAPSHOT_PRODUCT_TYPES = ['Cafe', 'Queso', 'Huevo', 'Guayaba'];
 
@@ -34,23 +29,49 @@ export class DashboardService {
     private readonly prismaService: PrismaService,
     private readonly invoicesService: InvoicesService,
     private readonly paymentsService: PaymentsService,
+    private readonly reconciliationService: ReconciliationService,
   ) {}
 
   private getPreviousWeekRange(): { startDate: Date; endDate: Date } {
-    const now = new Date();
-    const daysSinceMonday = (now.getDay() + 6) % 7;
-    const currentWeekMonday = startOfDay(subDays(now, daysSinceMonday));
-    const startDate = subDays(currentWeekMonday, 7);
-    const endDate = endOfDay(addDays(startDate, 6));
-    return { startDate, endDate };
+    const tz = getBusinessTimeZone();
+    const todayYmd = formatDateInTz(new Date(), tz);
+    const todayUtc = new Date(`${todayYmd}T00:00:00.000Z`);
+    const daysSinceMonday = (todayUtc.getUTCDay() + 6) % 7;
+    const monday = new Date(
+      todayUtc.getTime() - daysSinceMonday * 24 * 60 * 60 * 1000,
+    );
+    const startDate = new Date(monday.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const startYmd = startDate.toISOString().slice(0, 10);
+    const endDate = new Date(startDate.getTime() + 6 * 24 * 60 * 60 * 1000);
+    const endYmd = endDate.toISOString().slice(0, 10);
+    return {
+      startDate: startOfDayUtc(startYmd),
+      endDate: endOfDayUtc(endYmd),
+    };
   }
 
-  @Cron('0 5 * * 1', { timeZone: 'America/Caracas' })
-  async generateWeeklySnapshots() {
+  /**
+   * El snapshot se genera despues de la carga del lunes: la empresa registra
+   * las facturas del fin de semana el lunes siguiente con la fecha real de
+   * despacho. Correr el cron el martes 5:00 am evita congelar el reporte antes
+   * de que exista esa data. Tambien acepta un rango explicito para regenerar
+   * una semana puntual.
+   */
+  @Cron('0 5 * * 2', { timeZone: 'America/Caracas' })
+  async generateWeeklySnapshots(
+    startDateInput?: string | Date,
+    endDateInput?: string | Date,
+  ) {
     this.logger.debug('📊 Iniciando generación de reportes semanales...');
     try {
-      const { startDate, endDate } = this.getPreviousWeekRange();
-      const dateSuffix = format(startDate, 'yyyy-MM-dd');
+      const { startDate, endDate } =
+        startDateInput && endDateInput
+          ? {
+              startDate: startOfDayUtc(startDateInput),
+              endDate: endOfDayUtc(endDateInput),
+            }
+          : this.getPreviousWeekRange();
+      const dateSuffix = formatDateInTz(startDate, getBusinessTimeZone());
 
       for (const type of SNAPSHOT_PRODUCT_TYPES) {
         try {
@@ -139,6 +160,16 @@ export class DashboardService {
         file: true,
       },
     });
+  }
+
+  async getReconciliation(filter: ReconciliationFilter) {
+    return this.reconciliationService.getReconciliationReport(filter);
+  }
+
+  async generateReconciliationExcel(
+    filter: ReconciliationFilter,
+  ): Promise<Buffer> {
+    return this.reconciliationService.generateExcel(filter);
   }
 
   /**
@@ -329,6 +360,10 @@ export class DashboardService {
             total: r2(invoiceStatistics.payments.total),
             totalPaid: r2(invoiceStatistics.payments.totalPaid),
             totalPending: r2(invoiceStatistics.payments.totalPending),
+            totalPendingNet: r2(invoiceStatistics.payments.totalPendingNet),
+            nonNettablePaidAdjustment: r2(
+              invoiceStatistics.payments.nonNettablePaidAdjustment,
+            ),
             debt: r2(invoiceStatistics.payments.debt),
             remaining: r2(invoiceStatistics.payments.remaining),
           },
@@ -373,19 +408,12 @@ export class DashboardService {
     filter: DashboardExcel,
   ): Promise<Buffer> {
     // Normalizar una sola vez: los servicios reciben dias de calendario
-    // (`YYYY-MM-DD`) y el Excel usa el mismo rango en UTC.
-    const startYmd = formatDateInTz(
-      filter.startDate instanceof Date
-        ? filter.startDate
-        : new Date(filter.startDate),
-      getBusinessTimeZone(),
-    );
-    const endYmd = formatDateInTz(
-      filter.endDate instanceof Date
-        ? filter.endDate
-        : new Date(filter.endDate),
-      getBusinessTimeZone(),
-    );
+    // (`YYYY-MM-DD`) y el Excel usa el mismo rango en UTC. `startOfDayUtc`
+    // interpreta `YYYY-MM-DD` como dia calendario de negocio; `new Date()` lo
+    // interpretaba como medianoche UTC y en Caracas corria el rango un dia.
+    const tz = getBusinessTimeZone();
+    const startYmd = formatDateInTz(startOfDayUtc(filter.startDate), tz);
+    const endYmd = formatDateInTz(startOfDayUtc(filter.endDate), tz);
 
     const startOfRange = this.getStartOfDayUtc(startYmd);
     const endOfRange = this.getEndOfDayUtc(endYmd);
@@ -755,7 +783,8 @@ export class DashboardService {
     // bultosPorCobrar ya se obtuvo en el paso 4 (invoiceStatistics.packagePending)
 
     // ============== GENERACIÓN DEL EXCEL ==============
-    const ExcelJS: any = (await import('exceljs')).default;
+    const ExcelJSModule: any = await import('exceljs');
+    const ExcelJS: any = ExcelJSModule.default ?? ExcelJSModule;
     const workbook = new ExcelJS.Workbook();
 
     // HOJA 1: REPORTE SEMANAL
@@ -1258,6 +1287,26 @@ export class DashboardService {
         column.width = Math.min(Math.max(maxLength + 2, 10), 50);
       });
     });
+
+    // HOJA CONCILIACIÓN (facturas + inventario vs. plantilla manual)
+    try {
+      const reconciliation =
+        await this.reconciliationService.getReconciliationReport({
+          type: filter.type,
+          startDate: startYmd,
+          endDate: endYmd,
+        });
+      this.reconciliationService.addReconciliationSheet(
+        workbook,
+        reconciliation,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`No se pudo generar la conciliación: ${message}`);
+      const wsError = workbook.addWorksheet('Conciliación');
+      wsError.getCell('A1').value = 'No se pudo generar la conciliación';
+      wsError.getCell('A2').value = message;
+    }
 
     // Exportar
     const excelStartedAt = performance.now();

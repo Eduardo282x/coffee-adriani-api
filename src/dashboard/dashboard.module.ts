@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DashboardService } from './dashboard.service';
 import { DashboardController } from './dashboard.controller';
+import { ReconciliationService } from './reconciliation.service';
 import { InvoicesService } from 'src/invoices/invoices.service';
 import { PaymentsService } from 'src/payments/payments.service';
 import { ProductsService } from 'src/products/products.service';
@@ -13,6 +14,7 @@ import { N8nService } from 'src/n8n/n8n.service';
   imports: [InventoryModule],
   providers: [
     DashboardService,
+    ReconciliationService,
     InvoicesService,
     PaymentsService,
     ClientsService,

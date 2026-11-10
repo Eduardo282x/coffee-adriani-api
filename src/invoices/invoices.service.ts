@@ -312,6 +312,20 @@ export class InvoicesService {
         };
       }
 
+      /**
+       * Mismo criterio as-of que los reportes: si se filtra por fecha, el
+       * saldo no debe incluir pagos posteriores al corte. Sin `endDate` solo
+       * se excluyen los pagos eliminados.
+       */
+      const invoicePaymentWhere = {
+        payment: {
+          deleted: false,
+          ...(endDate
+            ? { paymentDate: { lte: this.getEndOfDayUtc(endDate) } }
+            : {}),
+        },
+      };
+
       // Consulta optimizada con menos includes iniciales
       const [invoices, totalCount, allMatchingInvoices, clientGroups] =
         await Promise.all([
@@ -326,8 +340,10 @@ export class InvoicesService {
               totalAmount: true,
               clientId: true,
               InvoicePayment: {
+                where: invoicePaymentWhere,
                 select: {
                   amount: true,
+                  payment: { select: { deleted: true } },
                 },
               },
               invoiceItems: {
@@ -371,7 +387,13 @@ export class InvoicesService {
           this.prismaService.invoice.findMany({
             select: {
               totalAmount: true,
-              InvoicePayment: { select: { amount: true } },
+              InvoicePayment: {
+                where: invoicePaymentWhere,
+                select: {
+                  amount: true,
+                  payment: { select: { deleted: true } },
+                },
+              },
               invoiceItems: {
                 select: {
                   quantity: true,
@@ -603,6 +625,20 @@ export class InvoicesService {
         };
       }
 
+      /**
+       * Corte "as-of": una estadistica historica no debe cambiar porque
+       * despues se registraron pagos con fecha posterior. Solo se consideran
+       * pagos no eliminados con `paymentDate` dentro del rango solicitado.
+       */
+      const invoicePaymentAsOfWhere = {
+        payment: {
+          deleted: false,
+          ...(endDate
+            ? { paymentDate: { lte: this.getEndOfDayUtc(endDate) } }
+            : {}),
+        },
+      };
+
       // Productos, tasa y facturas en paralelo: son independientes.
       const [products, currentDolar, invoicesWithDetails] = await Promise.all([
         this.prismaService.product.findMany({
@@ -632,6 +668,7 @@ export class InvoicesService {
               },
             },
             InvoicePayment: {
+              where: invoicePaymentAsOfWhere,
               select: {
                 amount: true,
                 payment: {
@@ -671,6 +708,12 @@ export class InvoicesService {
 
       let totalCash = 0;
       let totalPending = 0;
+      /**
+       * Dinero ya cobrado que pertenece a productos NO neteables (p. ej.
+       * "Bultos Viejos - perdidos"). Se suma de vuelta al pendiente para que
+       * la deuda se mueva igual que sus bultos: no se descuenta con pagos.
+       */
+      let nonNettablePaidAdjustment = 0;
       let totalPackages = 0;
 
       // Variables para totales por moneda
@@ -702,13 +745,20 @@ export class InvoicesService {
       // Procesar cada factura
       for (const invoice of invoicesWithDetails) {
         const invoiceTotal = Number(invoice.totalAmount);
+        const rawInvoiceRemaining = calculateInvoiceRemainingUsdRaw(
+          invoice.totalAmount,
+          invoice.InvoicePayment,
+        );
+        /**
+         * Solo se fuerza a cero una factura marcada "Pagado" cuando los pagos
+         * considerados hasta la fecha de corte realmente la saldan. Si se
+         * genero un reporte historico y los pagos son posteriores al corte, la
+         * factura debe seguir apareciendo como pendiente.
+         */
         const invoiceRemaining =
-          invoice.status == 'Pagado'
+          invoice.status === 'Pagado' && isInvoiceSettled(rawInvoiceRemaining)
             ? 0
-            : calculateInvoiceRemainingUsdRaw(
-                invoice.totalAmount,
-                invoice.InvoicePayment,
-              );
+            : rawInvoiceRemaining;
         const invoicePaid = invoiceTotal - invoiceRemaining;
 
         totalCash += invoiceTotal;
@@ -749,10 +799,19 @@ export class InvoicesService {
            * `effectiveInvoicePaid`, o definir `NON_NETTABLE_PRODUCT_IDS` con un
            * ID inexistente en el entorno (ver `business-rules.ts`).
            */
-          const effectiveInvoicePaid =
-            product.type === 'Cafe' && isNonNettableProduct(item.productId)
-              ? 0
-              : invoicePaid;
+          const isNonNettableItem =
+            product.type === 'Cafe' && isNonNettableProduct(item.productId);
+          const effectiveInvoicePaid = isNonNettableItem ? 0 : invoicePaid;
+
+          /**
+           * La parte pagada de un producto no neteable no debe restar de la
+           * deuda: se agrega de vuelta al pendiente total. Asi el dinero se
+           * comporta igual que los bultos (que ya se cuentan completos).
+           */
+          if (isNonNettableItem && invoiceTotal > 0) {
+            nonNettablePaidAdjustment +=
+              Number(item.subtotal) * (invoicePaid / invoiceTotal);
+          }
 
           const itemStats = this.computeItemStatistics(
             item,
@@ -875,6 +934,11 @@ export class InvoicesService {
         0,
       );
 
+      const totalPendingNet = round2(totalPending);
+      const totalPendingAdjusted = round2(
+        totalPendingNet + nonNettablePaidAdjustment,
+      );
+
       return {
         package: totalPackages,
         packagePaid: totalPaidPackagesTotal,
@@ -893,10 +957,14 @@ export class InvoicesService {
         packageLostTotal,
         payments: {
           debt: 0,
-          remaining: totalCash - totalPending,
+          remaining: totalCash - totalPendingNet,
           total: totalCash,
-          totalPaid: totalCash - totalPending,
-          totalPending: totalPending,
+          totalPaid: totalCash - totalPendingNet,
+          // Deuda reportada: incluye el monto completo de lo no neteable.
+          totalPending: totalPendingAdjusted,
+          // Saldo neto segun pagos aplicados (para conciliacion interna).
+          totalPendingNet,
+          nonNettablePaidAdjustment: round2(nonNettablePaidAdjustment),
         },
         summary: {
           invoiceCount: invoicesWithDetails.length,
@@ -904,10 +972,12 @@ export class InvoicesService {
             invoicesWithDetails.length > 0
               ? Math.round((totalCash / invoicesWithDetails.length) * 100) / 100
               : 0,
+          // Porcentaje de cobranza real: se calcula sobre el saldo neto.
           paymentPercentage:
             totalCash > 0
-              ? Math.round(((totalCash - totalPending) / totalCash) * 10000) /
-                100
+              ? Math.round(
+                  ((totalCash - totalPendingNet) / totalCash) * 10000,
+                ) / 100
               : 0,
         },
       };
@@ -1011,6 +1081,12 @@ export class InvoicesService {
           },
         },
         InvoicePayment: {
+          where: {
+            payment: {
+              deleted: false,
+              paymentDate: { lte: this.getEndOfDayUtc(endDate) },
+            },
+          },
           select: {
             amount: true,
           },

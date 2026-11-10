@@ -201,7 +201,12 @@ export interface DetPackage {
 
 export interface PaymentsStatistics {
   total: number;
+  /** Deuda reportada: incluye el monto completo de productos no neteables. */
   totalPending: number;
+  /** Saldo neto segun pagos aplicados, sin el ajuste de no neteables. */
+  totalPendingNet: number;
+  /** Dinero cobrado de productos no neteables que se devuelve al pendiente. */
+  nonNettablePaidAdjustment: number;
   totalPaid: number;
   debt: number;
   remaining: number;

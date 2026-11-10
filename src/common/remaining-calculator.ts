@@ -36,11 +36,30 @@ export function clampZero(value: number): number {
   return value;
 }
 
+/**
+ * Forma minima de una asignacion pago-factura. `payment.deleted` es opcional
+ * para no romper los llamados que solo seleccionan `amount`; cuando viene, los
+ * pagos eliminados se excluyen del saldo.
+ */
+export type InvoicePaymentLike = {
+  amount: DecimalLike;
+  deleted?: boolean | null;
+  payment?: ({ deleted?: boolean | null } & Record<string, any>) | null;
+};
+
+function isDeletedAllocation(item: InvoicePaymentLike): boolean {
+  return item.deleted === true || item.payment?.deleted === true;
+}
+
 export function calculateInvoicePaidUsd(
-  invoicePayments: Array<{ amount: DecimalLike }>,
+  invoicePayments: InvoicePaymentLike[],
 ): number {
   return round2(
-    invoicePayments.reduce((acc, item) => acc + toNumber(item.amount), 0),
+    invoicePayments.reduce(
+      (acc, item) =>
+        isDeletedAllocation(item) ? acc : acc + toNumber(item.amount),
+      0,
+    ),
   );
 }
 
@@ -52,23 +71,27 @@ export function calculateInvoicePaidUsd(
  */
 export function calculateInvoiceRemainingUsdRaw(
   totalAmountUsd: DecimalLike,
-  invoicePayments: Array<{ amount: DecimalLike }>,
+  invoicePayments: InvoicePaymentLike[],
 ): number {
   const total = toNumber(totalAmountUsd);
   const paid = calculateInvoicePaidUsd(invoicePayments);
   return round2(total - paid);
 }
 
+/**
+ * Saldo de la factura aplicando la tolerancia de redondeo. Un saldo dentro de
+ * la tolerancia (o un sobrepago) se considera saldado y devuelve 0.
+ */
 export function calculateInvoiceRemainingUsd(
   totalAmountUsd: DecimalLike,
-  invoicePayments: Array<{ amount: DecimalLike }>,
-  // tolerance: number = getPaymentTolerance(),
+  invoicePayments: InvoicePaymentLike[],
+  tolerance: number = getPaymentTolerance(),
 ): number {
   const remaining = calculateInvoiceRemainingUsdRaw(
     totalAmountUsd,
     invoicePayments,
   );
-  return remaining;
+  return isInvoiceSettled(remaining, tolerance) ? 0 : remaining;
 }
 
 /** Un saldo esta saldado cuando no supera la tolerancia configurada. */
@@ -80,10 +103,14 @@ export function isInvoiceSettled(
 }
 
 export function calculatePaymentAllocatedUsd(
-  invoicePayments: Array<{ amount: DecimalLike }>,
+  invoicePayments: InvoicePaymentLike[],
 ): number {
   return round2(
-    invoicePayments.reduce((acc, item) => acc + toNumber(item.amount), 0),
+    invoicePayments.reduce(
+      (acc, item) =>
+        isDeletedAllocation(item) ? acc : acc + toNumber(item.amount),
+      0,
+    ),
   );
 }
 

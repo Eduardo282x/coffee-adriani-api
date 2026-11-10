@@ -110,6 +110,7 @@ export class CollectionService {
       include: {
         client: { include: { block: true } },
         InvoicePayment: {
+          where: { payment: { deleted: false } },
           select: {
             amount: true,
           },
@@ -120,7 +121,8 @@ export class CollectionService {
       },
     });
 
-    const ExcelJS: any = (await import('exceljs')).default;
+    const ExcelJSModule: any = await import('exceljs');
+    const ExcelJS: any = ExcelJSModule.default ?? ExcelJSModule;
     const workbook = new ExcelJS.Workbook();
 
     // Hoja 1 - Cobranza
