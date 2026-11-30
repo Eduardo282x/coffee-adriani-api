@@ -12,6 +12,7 @@ import {
 import { DashboardService } from './dashboard.service';
 import { DashboardExcel } from 'src/dto/base.dto';
 import { ReconciliationFilterDTO } from './reconciliation.dto';
+import { CompanyReconciliationFilterDTO } from './company-reconciliation.dto';
 import { FastifyReply } from 'fastify';
 
 @Controller('dashboard')
@@ -92,6 +93,94 @@ export class DashboardController {
           ? Number(manualMoney)
           : undefined,
     });
+  }
+
+  @Get('/reconciliation/differences')
+  async getReconciliationDifferences(
+    @Query('type') type = 'Cafe',
+    @Query('startDate') startDate: string,
+    @Query('endDate') endDate: string,
+    @Query('manualBultos') manualBultos?: string,
+    @Query('manualMoney') manualMoney?: string,
+    @Query('onlyDifferences') onlyDifferences?: string,
+  ) {
+    if (!startDate || !endDate) {
+      throw new BadRequestException('startDate y endDate son requeridos.');
+    }
+
+    return this.dashboardService.getReconciliationTable(
+      {
+        type,
+        startDate,
+        endDate,
+        manualBultos:
+          manualBultos !== undefined && manualBultos !== ''
+            ? Number(manualBultos)
+            : undefined,
+        manualMoney:
+          manualMoney !== undefined && manualMoney !== ''
+            ? Number(manualMoney)
+            : undefined,
+      },
+      {
+        onlyDifferences: onlyDifferences === 'true' || onlyDifferences === '1',
+      },
+    );
+  }
+
+  @Get('/company-reconciliation')
+  async getCompanyReconciliation(
+    @Query('type') type = 'Cafe',
+    @Query('startDate') startDate: string,
+    @Query('endDate') endDate: string,
+    @Query('openingDate') openingDate?: string,
+    @Query('manualBultos') manualBultos?: string,
+    @Query('manualMoney') manualMoney?: string,
+  ) {
+    if (!startDate || !endDate) {
+      throw new BadRequestException('startDate y endDate son requeridos.');
+    }
+    return this.dashboardService.getCompanyReconciliation({
+      type,
+      startDate,
+      endDate,
+      openingDate,
+      manualBultos:
+        manualBultos !== undefined && manualBultos !== ''
+          ? Number(manualBultos)
+          : undefined,
+      manualMoney:
+        manualMoney !== undefined && manualMoney !== ''
+          ? Number(manualMoney)
+          : undefined,
+    });
+  }
+
+  @Get('/company-reconciliation/data-health')
+  async getDataHealth(
+    @Query('type') type = 'Cafe',
+    @Query('startDate') startDate: string,
+    @Query('endDate') endDate: string,
+    @Query('openingDate') openingDate?: string,
+  ) {
+    if (!startDate || !endDate) {
+      throw new BadRequestException('startDate y endDate son requeridos.');
+    }
+    return this.dashboardService.getDataHealth({
+      type,
+      startDate,
+      endDate,
+      openingDate,
+    });
+  }
+
+  /**
+   * Igual que el GET anterior, pero acepta body JSON para integraciones que
+   * prefieren no construir query strings.
+   */
+  @Post('/company-reconciliation/data-health')
+  async postDataHealth(@Body() filter: CompanyReconciliationFilterDTO) {
+    return this.dashboardService.getDataHealth(filter);
   }
 
   @Post('/reconciliation/export')

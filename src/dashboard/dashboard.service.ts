@@ -18,6 +18,8 @@ import {
 } from 'src/common/date-utils';
 import { ReconciliationService } from './reconciliation.service';
 import { ReconciliationFilter } from './reconciliation.dto';
+import { CompanyReconciliationService } from './company-reconciliation.service';
+import { CompanyReconciliationFilter } from './company-reconciliation.dto';
 
 const SNAPSHOT_PRODUCT_TYPES = ['Cafe', 'Queso', 'Huevo', 'Guayaba'];
 
@@ -30,6 +32,7 @@ export class DashboardService {
     private readonly invoicesService: InvoicesService,
     private readonly paymentsService: PaymentsService,
     private readonly reconciliationService: ReconciliationService,
+    private readonly companyReconciliationService: CompanyReconciliationService,
   ) {}
 
   private getPreviousWeekRange(): { startDate: Date; endDate: Date } {
@@ -164,6 +167,21 @@ export class DashboardService {
 
   async getReconciliation(filter: ReconciliationFilter) {
     return this.reconciliationService.getReconciliationReport(filter);
+  }
+
+  async getReconciliationTable(
+    filter: ReconciliationFilter,
+    options?: { onlyDifferences?: boolean },
+  ) {
+    return this.reconciliationService.getReconciliationTable(filter, options);
+  }
+
+  async getCompanyReconciliation(filter: CompanyReconciliationFilter) {
+    return this.companyReconciliationService.getCompanyReconciliation(filter);
+  }
+
+  async getDataHealth(filter: CompanyReconciliationFilter) {
+    return this.companyReconciliationService.getDataHealth(filter);
   }
 
   async generateReconciliationExcel(

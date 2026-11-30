@@ -42,14 +42,28 @@ export const baseResponse: DTOBaseResponse = createBaseResponse();
  */
 export const badResponse: DTOBaseResponse = createBadResponse();
 
+/**
+ * `YYYY-MM-DD` se interpreta como dia calendario de negocio, no como
+ * medianoche UTC. `new Date('2026-11-02')` produce `2026-11-02T00:00:00Z`,
+ * que en Caracas es el 1/11 a las 20:00; los reportes quedaban corridos un
+ * dia. El mediodia UTC conserva el mismo dia en la zona de negocio y luego
+ * `startOfDayUtc`/`endOfDayUtc` lo normalizan.
+ */
+function parseDateFilter(value: unknown): Date {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    return new Date(`${value.trim()}T12:00:00.000Z`);
+  }
+  return new Date(value as string | number | Date);
+}
+
 export class DTODateRangeFilter {
   @IsOptional()
   @IsDate()
-  @Transform(({ value }) => new Date(value))
+  @Transform(({ value }) => parseDateFilter(value))
   startDate: Date | string;
   @IsOptional()
   @IsDate()
-  @Transform(({ value }) => new Date(value))
+  @Transform(({ value }) => parseDateFilter(value))
   endDate: Date | string;
 }
 

@@ -21,6 +21,8 @@ import {
   ReconciliationLateInvoice,
   ReconciliationReport,
   ReconciliationStatusRow,
+  ReconciliationTableReport,
+  ReconciliationTableRow,
 } from './reconciliation.dto';
 
 const STATUS_ORDER = [
@@ -393,6 +395,123 @@ export class ReconciliationService {
         },
       },
       manual,
+    };
+  }
+
+  /**
+   * Version plana del reporte para pintar en una tabla:
+   * - filas base y de ajuste que suman al total del sistema
+   * - facturas y pagos extemporaneos (informativos)
+   * - diferencia contra la plantilla manual (si se envia)
+   */
+  async getReconciliationTable(
+    filter: ReconciliationFilter,
+    options?: { onlyDifferences?: boolean },
+  ): Promise<ReconciliationTableReport> {
+    const report = await this.getReconciliationReport(filter);
+    const rows: ReconciliationTableRow[] = [];
+
+    rows.push({
+      key: 'facturas-pendientes',
+      concept: 'Pendiente de facturas (neto)',
+      category: 'base',
+      bultos: report.invoices.pendingBultos,
+      money: report.invoices.pendingMoneyNet,
+      detail: `Deuda reportada: $${report.invoices.pendingMoney.toFixed(
+        2,
+      )} (incluye ajuste no neteable)`,
+      affectsTotal: true,
+    });
+
+    rows.push({
+      key: 'ajuste-no-neteable',
+      concept: 'Ajuste producto no neteable',
+      category: 'adjustment',
+      bultos: 0,
+      money: report.invoices.nonNettablePaidAdjustment,
+      detail:
+        'Dinero cobrado de Bultos Viejos que se devuelve al pendiente para que la deuda se mueva igual que sus bultos',
+      affectsTotal: true,
+    });
+
+    rows.push({
+      key: 'inventario',
+      concept: 'Inventario actual',
+      category: 'base',
+      bultos: report.inventory.bultos,
+      money: report.inventory.valueSale,
+      detail: `Valor a costo: $${report.inventory.valueCost.toFixed(2)}`,
+      affectsTotal: true,
+    });
+
+    report.movements.invoicesCreatedAfterRange.details.forEach((item) => {
+      rows.push({
+        key: `late-invoice-${item.id}`,
+        concept: `Factura cargada después del cierre #${item.controlNumber}`,
+        category: 'late_invoice',
+        bultos: item.pendingBultos,
+        money: item.pendingMoney,
+        reference: item.controlNumber,
+        client: item.client,
+        date: item.createdAt,
+        status: item.status,
+        detail: `Despacho ${item.dispatchDate} · Total $${item.totalAmount.toFixed(
+          2,
+        )} · Pendiente ajustado $${item.pendingMoneyAdjusted.toFixed(2)}`,
+        affectsTotal: false,
+      });
+    });
+
+    report.movements.paymentsAssociatedAfterRange.details.forEach(
+      (item, index) => {
+        rows.push({
+          key: `late-payment-${index}`,
+          concept: `Pago del rango asociado después del cierre #${item.controlNumber}`,
+          category: 'late_payment',
+          bultos: 0,
+          money: item.amountUsd,
+          reference: item.controlNumber,
+          client: item.client,
+          date: item.paymentDate,
+          detail: `Método ${item.method} (${item.currency}) · Monto original ${item.paymentAmount} ${item.currency} · Asociado ${item.associatedAt}`,
+          affectsTotal: false,
+        });
+      },
+    );
+
+    if (report.manual) {
+      rows.push({
+        key: 'manual-diff',
+        concept: 'Diferencia manual - sistema',
+        category: 'manual',
+        bultos: report.manual.diffBultos,
+        money: report.manual.diffMoney,
+        detail: `Manual: ${report.manual.bultos} bultos / $${report.manual.money.toFixed(
+          2,
+        )}`,
+        affectsTotal: false,
+      });
+    }
+
+    const filteredRows = options?.onlyDifferences
+      ? rows.filter((row) => row.category !== 'base')
+      : rows;
+
+    return {
+      range: report.range,
+      summary: {
+        systemBultos: report.totals.bultos,
+        systemMoney: report.totals.money,
+        ...(report.manual
+          ? {
+              manualBultos: report.manual.bultos,
+              manualMoney: report.manual.money,
+              diffBultos: report.manual.diffBultos,
+              diffMoney: report.manual.diffMoney,
+            }
+          : {}),
+      },
+      rows: filteredRows,
     };
   }
 

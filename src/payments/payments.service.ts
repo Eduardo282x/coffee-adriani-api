@@ -404,17 +404,10 @@ export class PaymentsService {
           },
         },
         InvoicePayment: {
-          // Si viene `type`, traer sólo las asociaciones cuyo invoice
-          // tenga items con productos de ese tipo.
-          where: type
-            ? {
-                invoice: {
-                  invoiceItems: {
-                    some: { product: { type: type } },
-                  },
-                },
-              }
-            : undefined,
+          // Siempre traer TODAS las asignaciones del pago. El filtro `type`
+          // decide qué pagos aparecen, pero no debe alterar el saldo del pago:
+          // si un pago de 100 se repartió 60 a café y 40 a queso, al filtrar
+          // por café sigue sin saldo disponible.
           select: {
             id: true,
             invoiceId: true,
@@ -536,18 +529,23 @@ export class PaymentsService {
       }
 
       const processedPayments = payments.map((data) => {
-        const filteredInvoicePayments = data.InvoicePayment;
+        /**
+         * El saldo se calcula con TODAS las asignaciones del pago. El filtro
+         * `type` solo decide qué pagos se listan; no debe ocultar el dinero
+         * ya comprometido en facturas de otros productos.
+         */
+        const invoicePayments = data.InvoicePayment;
         const paymentBalance = calculatePaymentRemaining(
           data.amount,
           data.account.method.currency as 'USD' | 'BS',
           data.dolar.dolar,
-          filteredInvoicePayments,
+          invoicePayments,
         );
 
         return {
           ...data,
-          InvoicePayment: filteredInvoicePayments,
-          associated: filteredInvoicePayments.length > 0,
+          InvoicePayment: invoicePayments,
+          associated: invoicePayments.length > 0,
           amount: toNumber(data.amount).toFixed(2),
           amountUSD: (data.account.method.currency === 'USD'
             ? toNumber(data.amount)
@@ -562,8 +560,7 @@ export class PaymentsService {
           remaining: paymentBalance.remainingOriginal.toFixed(2),
           remainingUSD: paymentBalance.remainingUSD.toFixed(2),
           credit:
-            filteredInvoicePayments.length > 0 &&
-            paymentBalance.remainingOriginal > 0,
+            invoicePayments.length > 0 && paymentBalance.remainingOriginal > 0,
         };
       });
 

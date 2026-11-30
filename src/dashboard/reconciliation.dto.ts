@@ -81,6 +81,43 @@ export interface ReconciliationLateAssociation {
   associatedAt: string;
 }
 
+export type ReconciliationRowCategory =
+  'base' | 'adjustment' | 'late_invoice' | 'late_payment' | 'manual';
+
+/**
+ * Fila plana lista para pintar en una tabla del frontend.
+ *
+ * `affectsTotal` indica si la fila suma o no al total del sistema. Las filas
+ * `base` y `adjustment` son aditivas; las de documentos extemporaneos y la
+ * comparacion manual son informativas.
+ */
+export interface ReconciliationTableRow {
+  key: string;
+  concept: string;
+  category: ReconciliationRowCategory;
+  bultos: number;
+  money: number;
+  reference?: string;
+  client?: string;
+  date?: string;
+  status?: string;
+  detail?: string;
+  affectsTotal: boolean;
+}
+
+export interface ReconciliationTableReport {
+  range: ReconciliationReport['range'];
+  summary: {
+    systemBultos: number;
+    systemMoney: number;
+    manualBultos?: number;
+    manualMoney?: number;
+    diffBultos?: number;
+    diffMoney?: number;
+  };
+  rows: ReconciliationTableRow[];
+}
+
 export interface ReconciliationReport {
   range: {
     type: string;
