@@ -21,6 +21,7 @@ import { ProductsService } from 'src/products/products.service';
 import { BankData } from './payments.data';
 import {
   calculateInvoiceRemainingUsd,
+  calculateInvoiceRemainingUsdRaw,
   calculatePaymentRemaining,
   isInvoiceSettled,
   round2,
@@ -2192,21 +2193,28 @@ export class PaymentsService {
             );
           }
 
-          const currentInvoiceRemaining = calculateInvoiceRemainingUsd(
+          /**
+           * Saldo REAL, sin tolerancia: es el dinero que aun se puede cobrar.
+           *
+           * `calculateInvoiceRemainingUsd` devuelve 0 cuando el saldo entra en
+           * la tolerancia (default 2 USD), asi que usarlo aqui bloqueaba el
+           * ultimo pago de facturas como "61 con 60 asociados": el saldo real
+           * era 1, pero la validacion lo leia como 0 y respondia "ya esta
+           * pagada". La tolerancia decide el ESTADO (Pagado/Pendiente), no si
+           * se puede registrar el pago que salda la diferencia.
+           */
+          const rawInvoiceRemaining = calculateInvoiceRemainingUsdRaw(
             findInvoice.totalAmount,
             findInvoice.InvoicePayment,
           );
 
-          if (
-            findInvoice.status === 'Pagado' ||
-            isInvoiceSettled(currentInvoiceRemaining)
-          ) {
+          if (rawInvoiceRemaining <= 0) {
             throw new Error(
               `La factura #${findInvoice.controlNumber} ya está pagada.`,
             );
           }
 
-          if (payDetail.amount > currentInvoiceRemaining) {
+          if (payDetail.amount > rawInvoiceRemaining) {
             throw new Error(
               `El monto excede el saldo pendiente de la factura #${findInvoice.controlNumber}.`,
             );
@@ -2250,7 +2258,12 @@ export class PaymentsService {
             },
           });
 
-          if (statusInvoice === 'Pagado') {
+          // Solo se notifica en la transicion real a `Pagado`. Una factura
+          // que ya estaba en `Pagado` porque su saldo cabia en la tolerancia
+          // puede recibir el ultimo pago; sin este guard se reenviaria la
+          // notificacion de "factura pagada" y se volveria a borrar el
+          // recordatorio.
+          if (statusInvoice === 'Pagado' && findInvoice.status !== 'Pagado') {
             const findClientReminder = await prisma.clientReminder.findFirst({
               where: { clientId: findInvoice.clientId },
             });
