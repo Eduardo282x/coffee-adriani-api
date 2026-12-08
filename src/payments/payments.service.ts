@@ -1393,6 +1393,13 @@ export class PaymentsService {
           { totalElements: number; totalAmount: number }
         >;
         invoices: InvoiceAnalysisRow[];
+        unassociatedCount: number;
+        unassociatedPayments: Array<{
+          id: number;
+          paymentDate: Date;
+          amount: number;
+          currency: string;
+        }>;
       }
     >();
 
@@ -1407,6 +1414,8 @@ export class PaymentsService {
         totalAmount: 0,
         detailItems: {},
         invoices: [],
+        unassociatedCount: 0,
+        unassociatedPayments: [],
       });
     });
 
@@ -1522,6 +1531,21 @@ export class PaymentsService {
           }
         }
       }
+
+      /**
+       * Pagos del dia sin factura asociada. Se guardan dentro del dia para
+       * que el domingo (y cualquier otro dia) muestre sus pendientes sin
+       * necesitar un objeto aparte.
+       */
+      if (payment.InvoicePayment.length === 0 && dayEntry) {
+        dayEntry.unassociatedCount += 1;
+        dayEntry.unassociatedPayments.push({
+          id: payment.id,
+          paymentDate: payment.paymentDate,
+          amount: Number(payment.amount),
+          currency: payment.account.method.currency,
+        });
+      }
     }
 
     const mapInvoiceRow = (inv: InvoiceAnalysisRow) => ({
@@ -1564,6 +1588,10 @@ export class PaymentsService {
         }))
         .sort((a, b) => b.totalElements - a.totalElements),
       invoices: entry.invoices.sort(sortInvoicesByBlockId).map(mapInvoiceRow),
+      unassociatedCount: entry.unassociatedCount,
+      unassociatedPayments: entry.unassociatedPayments.sort(
+        (a, b) => a.paymentDate.getTime() - b.paymentDate.getTime(),
+      ),
     }));
 
     const invoices = Array.from(invoicesMap.values())
@@ -1583,33 +1611,6 @@ export class PaymentsService {
       (sum, data) => sum + data.totalAmount,
       0,
     );
-
-    const sundayEntries = daily.filter((entry) => entry.isSunday);
-    const sundayUnassociated = payments
-      .filter((payment) => payment.InvoicePayment.length === 0)
-      .map((payment) => ({
-        id: payment.id,
-        paymentDate: payment.paymentDate,
-        amount: Number(payment.amount),
-        currency: payment.account.method.currency,
-        isSunday:
-          dailyMap.get(formatDateInTz(new Date(payment.paymentDate), tz))
-            ?.isSunday === true,
-      }))
-      .filter((payment) => payment.isSunday)
-      .map(({ isSunday, ...payment }) => payment);
-
-    const sundays = {
-      days: sundayEntries.length,
-      totalItems: round2(
-        sundayEntries.reduce((sum, entry) => sum + entry.totalItems, 0),
-      ),
-      totalAmount: round2(
-        sundayEntries.reduce((sum, entry) => sum + entry.totalAmount, 0),
-      ),
-      unassociatedCount: sundayUnassociated.length,
-      unassociated: sundayUnassociated,
-    };
 
     const generalItemsDetail = Object.entries(generalItemsMap)
       .map(([product, data]) => ({
@@ -1638,7 +1639,6 @@ export class PaymentsService {
         totalAmount: round2(totalAmount),
         detailItems: generalItemsDetail,
       },
-      sundays,
       daily,
       invoices,
     };

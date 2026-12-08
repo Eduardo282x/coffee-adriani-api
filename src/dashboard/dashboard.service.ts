@@ -644,6 +644,17 @@ export class DashboardService {
     // "Bultos pagados" se toma del mismo analisis de pagos que la pagina de
     // Items, para que el reporte y la pagina muestren el mismo numero.
     const bultosPagados = paymentItemsAnalysis.generalItems.totalItems;
+    const sundayDaily = paymentItemsAnalysis.daily.filter(
+      (day) => day.isSunday,
+    );
+    const bultosPagadosDomingo = sundayDaily.reduce(
+      (sum, day) => sum + day.totalItems,
+      0,
+    );
+    const pagosDomingoSinAsociar = sundayDaily.reduce(
+      (sum, day) => sum + (day.unassociatedCount ?? 0),
+      0,
+    );
     const bultosPorCobrar = invoiceStatistics.packagePending;
 
     // 5. Calcular despachados agrupados usando detPackage del servicio (aplica factor de conversión)
@@ -852,7 +863,7 @@ export class DashboardService {
     wsReporte.getCell('B10').value = 'Domingo:';
     wsReporte.getCell('B10').font = { bold: true };
     const cellC10 = wsReporte.getCell('C10');
-    cellC10.value = paymentItemsAnalysis.sundays?.totalItems ?? 0;
+    cellC10.value = bultosPagadosDomingo;
     cellC10.numFmt = '#,##0.00';
     wsReporte.getCell('D8').value = 'Ganancias:';
     wsReporte.getCell('D8').font = { bold: true };
@@ -1222,13 +1233,10 @@ export class DashboardService {
     rowTotalItems.getCell(2).numFmt = '#,##0.00';
     const rowSundayItems = wsPagos.addRow([
       'Bultos pagados domingo (Café):',
-      paymentItemsAnalysis.sundays?.totalItems ?? 0,
+      bultosPagadosDomingo,
     ]);
     rowSundayItems.getCell(2).numFmt = '#,##0.00';
-    wsPagos.addRow([
-      'Pagos domingo sin asociar:',
-      paymentItemsAnalysis.sundays?.unassociatedCount ?? 0,
-    ]);
+    wsPagos.addRow(['Pagos domingo sin asociar:', pagosDomingoSinAsociar]);
     wsPagos.addRow(['Facturas Afectadas:', totalFacturasAfectadas.size]);
 
     // HOJA RESUMEN POR PRODUCTO
