@@ -848,6 +848,12 @@ export class DashboardService {
     const cellB9 = wsReporte.getCell('B9');
     cellB9.value = bultosPagados;
     cellB9.numFmt = '#,##0.00';
+    // Detalle del domingo: antes se excluia del total de bultos pagados.
+    wsReporte.getCell('B10').value = 'Domingo:';
+    wsReporte.getCell('B10').font = { bold: true };
+    const cellC10 = wsReporte.getCell('C10');
+    cellC10.value = paymentItemsAnalysis.sundays?.totalItems ?? 0;
+    cellC10.numFmt = '#,##0.00';
     wsReporte.getCell('D8').value = 'Ganancias:';
     wsReporte.getCell('D8').font = { bold: true };
 
@@ -1214,6 +1220,15 @@ export class DashboardService {
       totalItemsPagados,
     ]);
     rowTotalItems.getCell(2).numFmt = '#,##0.00';
+    const rowSundayItems = wsPagos.addRow([
+      'Bultos pagados domingo (Café):',
+      paymentItemsAnalysis.sundays?.totalItems ?? 0,
+    ]);
+    rowSundayItems.getCell(2).numFmt = '#,##0.00';
+    wsPagos.addRow([
+      'Pagos domingo sin asociar:',
+      paymentItemsAnalysis.sundays?.unassociatedCount ?? 0,
+    ]);
     wsPagos.addRow(['Facturas Afectadas:', totalFacturasAfectadas.size]);
 
     // HOJA RESUMEN POR PRODUCTO

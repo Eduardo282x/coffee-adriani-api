@@ -1362,15 +1362,22 @@ export class PaymentsService {
       orderBy: { paymentDate: 'asc' },
     });
 
-    const days: Date[] = [];
+    /**
+     * Los dias se construyen como dias calendario de la zona de negocio.
+     * Antes se iteraba en UTC y se saltaba el domingo; eso dejaba fuera los
+     * pagos del domingo del total de bultos pagados y ademas agregaba un
+     * lunes extra cuando el rango terminaba domingo.
+     *
+     * El domingo ahora se incluye explicitamente en `daily` y en los totales.
+     */
+    const tz = getBusinessTimeZone();
+    const days: string[] = [];
     for (
-      let d = new Date(`${startDateStr}T00:00:00.000Z`);
-      d <= end;
-      d = new Date(d.getTime() + 86400000)
+      let cursor = this.getStartOfDayUtc(startDateStr);
+      cursor <= end;
+      cursor = new Date(cursor.getTime() + 86400000)
     ) {
-      if (d.getUTCDay() !== 0) {
-        days.push(d);
-      }
+      days.push(formatDateInTz(cursor, tz));
     }
 
     const dailyMap = new Map<
@@ -1378,6 +1385,7 @@ export class PaymentsService {
       {
         date: string;
         day: string;
+        isSunday: boolean;
         totalItems: number;
         totalAmount: number;
         detailItems: Record<
@@ -1388,11 +1396,13 @@ export class PaymentsService {
       }
     >();
 
-    days.forEach((dia) => {
-      const dateKey = this.toDateKeyUTC(dia);
+    days.forEach((dateKey) => {
+      const midday = new Date(`${dateKey}T12:00:00.000Z`);
+      const dayOfWeek = midday.getUTCDay();
       dailyMap.set(dateKey, {
         date: dateKey,
-        day: SPANISH_WEEKDAYS[dia.getUTCDay()],
+        day: SPANISH_WEEKDAYS[dayOfWeek],
+        isSunday: dayOfWeek === 0,
         totalItems: 0,
         totalAmount: 0,
         detailItems: {},
@@ -1416,7 +1426,7 @@ export class PaymentsService {
       // negocio: antes se usaba el dia UTC y los pagos de la noche caian en el
       // dia siguiente, fuera del rango que los trajo.
       const dayEntry = dailyMap.get(
-        formatDateInTz(new Date(payment.paymentDate), getBusinessTimeZone()),
+        formatDateInTz(new Date(payment.paymentDate), tz),
       );
 
       for (const ip of payment.InvoicePayment) {
@@ -1539,6 +1549,7 @@ export class PaymentsService {
     const daily = Array.from(dailyMap.values()).map((entry) => ({
       date: entry.date,
       day: entry.day,
+      isSunday: entry.isSunday,
       totalItems: round2(entry.totalItems),
       totalAmount: round2(entry.totalAmount),
       detailItems: Object.entries(entry.detailItems)
@@ -1559,8 +1570,46 @@ export class PaymentsService {
       .sort(sortInvoicesByBlockId)
       .map(mapInvoiceRow);
 
-    const totalItems = daily.reduce((acc, d) => acc + d.totalItems, 0);
-    const totalAmount = daily.reduce((acc, d) => acc + d.totalAmount, 0);
+    /**
+     * El total general se calcula desde TODOS los pagos procesados
+     * (`generalItemsMap`), no desde `daily`. Asi el domingo y cualquier pago
+     * valido quedan incluidos aunque la tabla diaria se muestre aparte.
+     */
+    const totalItems = Object.values(generalItemsMap).reduce(
+      (sum, data) => sum + data.totalElements,
+      0,
+    );
+    const totalAmount = Object.values(generalItemsMap).reduce(
+      (sum, data) => sum + data.totalAmount,
+      0,
+    );
+
+    const sundayEntries = daily.filter((entry) => entry.isSunday);
+    const sundayUnassociated = payments
+      .filter((payment) => payment.InvoicePayment.length === 0)
+      .map((payment) => ({
+        id: payment.id,
+        paymentDate: payment.paymentDate,
+        amount: Number(payment.amount),
+        currency: payment.account.method.currency,
+        isSunday:
+          dailyMap.get(formatDateInTz(new Date(payment.paymentDate), tz))
+            ?.isSunday === true,
+      }))
+      .filter((payment) => payment.isSunday)
+      .map(({ isSunday, ...payment }) => payment);
+
+    const sundays = {
+      days: sundayEntries.length,
+      totalItems: round2(
+        sundayEntries.reduce((sum, entry) => sum + entry.totalItems, 0),
+      ),
+      totalAmount: round2(
+        sundayEntries.reduce((sum, entry) => sum + entry.totalAmount, 0),
+      ),
+      unassociatedCount: sundayUnassociated.length,
+      unassociated: sundayUnassociated,
+    };
 
     const generalItemsDetail = Object.entries(generalItemsMap)
       .map(([product, data]) => ({
@@ -1589,6 +1638,7 @@ export class PaymentsService {
         totalAmount: round2(totalAmount),
         detailItems: generalItemsDetail,
       },
+      sundays,
       daily,
       invoices,
     };
