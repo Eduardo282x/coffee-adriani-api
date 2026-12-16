@@ -4,7 +4,7 @@ import { PrismaService } from 'src/prisma/prisma.service';
 import { DTOBlocks, DTOClients, DTOReportClients } from './client.dto';
 import { addDays } from 'date-fns/addDays';
 import { format } from 'date-fns/format';
-import { calculateInvoiceRemainingUsd } from 'src/common/remaining-calculator';
+import { calculateInvoiceRemainingUsdRaw } from 'src/common/remaining-calculator';
 import { endOfDayUtc } from 'src/common/date-utils';
 import { Block, Client } from 'src/generated/prisma/client';
 import { InvoiceStatus } from 'src/generated/prisma/enums';
@@ -93,10 +93,11 @@ export class ClientsService {
 
     let invoiceRows = invoices.map((invoice) => {
       const total = Number(invoice.totalAmount);
-      const debt = calculateInvoiceRemainingUsd(
+      const rawDebt = calculateInvoiceRemainingUsdRaw(
         invoice.totalAmount,
         invoice.InvoicePayment,
       );
+      const debt = rawDebt > 0 ? rawDebt : 0;
       const totalPaid = total - debt;
 
       return {
@@ -516,9 +517,7 @@ export class ClientsService {
             // cli.zone,
             cli.block ? cli.block.name : 'N/A',
             cli.controlNumber,
-            cli.dispatchDate
-              ? cli.dispatchDate.toISOString().slice(0, 10)
-              : '',
+            cli.dispatchDate ? cli.dispatchDate.toISOString().slice(0, 10) : '',
             `${formatNumberWithDots(cli.total)} $`,
             `${formatNumberWithDots(cli.totalPaid)} $`,
             `${formatNumberWithDots(cli.debt)} $`,
