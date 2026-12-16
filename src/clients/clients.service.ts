@@ -70,7 +70,7 @@ export class ClientsService {
       invoiceWhere.dispatchDate = { lte: endOfDayUtc(filters.endDate) };
     }
 
-    const [clients, invoiceTotals, lastInvoices] = await Promise.all([
+    const [clients, invoices] = await Promise.all([
       this.prismaService.client.findMany({
         where: clientWhere,
         include: { block: true },
@@ -78,8 +78,11 @@ export class ClientsService {
       }),
       this.prismaService.invoice.findMany({
         where: invoiceWhere,
+        orderBy: [{ dispatchDate: 'desc' }, { id: 'desc' }],
         select: {
           clientId: true,
+          controlNumber: true,
+          dispatchDate: true,
           totalAmount: true,
           InvoicePayment: {
             where: { payment: { deleted: false } },
@@ -89,40 +92,40 @@ export class ClientsService {
           },
         },
       }),
-      this.prismaService.invoice.findMany({
-        where: invoiceWhere,
-        orderBy: [{ clientId: 'asc' }, { dispatchDate: 'desc' }],
-        distinct: ['clientId'],
-        select: { clientId: true, controlNumber: true, dispatchDate: true },
-      }),
     ]);
 
     const totalMap = new Map<
       number,
-      { totalAmount: number; remaining: number }
+      {
+        totalAmount: number;
+        remaining: number;
+        controlNumbers: string[];
+        lastDispatchDate: Date | null;
+      }
     >();
-    invoiceTotals.forEach((item) => {
+    invoices.forEach((item) => {
       const previous = totalMap.get(item.clientId) || {
         totalAmount: 0,
         remaining: 0,
+        controlNumbers: [],
+        lastDispatchDate: null,
       };
-      totalMap.set(item.clientId, {
-        totalAmount: previous.totalAmount + Number(item.totalAmount),
-        remaining:
-          previous.remaining +
-          calculateInvoiceRemainingUsd(item.totalAmount, item.InvoicePayment),
-      });
-    });
-
-    const lastInvoiceMap = new Map<
-      number,
-      { controlNumber: string; dispatchDate: Date | null }
-    >();
-    lastInvoices.forEach((item) => {
-      lastInvoiceMap.set(item.clientId, {
-        controlNumber: item.controlNumber,
-        dispatchDate: item.dispatchDate,
-      });
+      previous.totalAmount += Number(item.totalAmount);
+      previous.remaining += calculateInvoiceRemainingUsd(
+        item.totalAmount,
+        item.InvoicePayment,
+      );
+      if (item.controlNumber) {
+        previous.controlNumbers.push(item.controlNumber);
+      }
+      if (
+        item.dispatchDate &&
+        (!previous.lastDispatchDate ||
+          item.dispatchDate > previous.lastDispatchDate)
+      ) {
+        previous.lastDispatchDate = item.dispatchDate;
+      }
+      totalMap.set(item.clientId, previous);
     });
 
     let clientsReports = clients.map((c) => {
@@ -130,15 +133,14 @@ export class ClientsService {
       const totalInvoices = totals ? totals.totalAmount : 0;
       const debt = totals ? totals.remaining : 0;
       const totalPaid = totalInvoices - debt;
-      const lastInvoice = lastInvoiceMap.get(c.id);
 
       return {
         ...c,
         totalInvoices,
         totalPaid,
         debt,
-        lastInvoiceControlNumber: lastInvoice ? lastInvoice.controlNumber : '',
-        lastInvoiceDispatchDate: lastInvoice ? lastInvoice.dispatchDate : null,
+        invoiceControlNumbers: totals ? totals.controlNumbers.join(', ') : '',
+        lastInvoiceDispatchDate: totals ? totals.lastDispatchDate : null,
       };
     });
 
@@ -192,8 +194,10 @@ export class ClientsService {
         if (comparison !== 0) return comparison * dir;
       }
 
-      if (a.blockId !== b.blockId) return (a.blockId || 0) - (b.blockId || 0);
-      return a.address.localeCompare(b.address);
+      return (
+        a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }) ||
+        a.address.localeCompare(b.address, 'es')
+      );
     });
 
     return clientsReports;
@@ -240,7 +244,7 @@ export class ClientsService {
         cli.zone,
         cli.block ? cli.block.name : '',
         cli.active ? 'Sí' : 'No',
-        cli.lastInvoiceControlNumber,
+        cli.invoiceControlNumbers,
         cli.lastInvoiceDispatchDate
           ? format(cli.lastInvoiceDispatchDate, 'dd/MM/yyyy')
           : '',
@@ -496,17 +500,17 @@ export class ClientsService {
         // Pipe is not required when only buffering the output
 
         const columns = [
-          { header: 'Nombre', width: 100 },
-          { header: 'Dirección', width: 130 },
+          { header: 'Nombre', width: 90 },
+          { header: 'Dirección', width: 95 },
           // { header: 'Rif', width: 60 },
-          { header: 'Teléfono', width: 60 },
+          { header: 'Teléfono', width: 50 },
           // { header: 'Zona', width: 55 },
-          { header: 'Bloque', width: 45 },
-          { header: 'Facturas', width: 60 },
-          { header: 'Fecha despacho', width: 55 },
-          { header: 'Total', width: 45 },
-          { header: 'Pagado', width: 45 },
-          { header: 'Debe', width: 45 },
+          { header: 'Bloque', width: 42 },
+          { header: 'Facturas', width: 110 },
+          { header: 'Fecha despacho', width: 53 },
+          { header: 'Total', width: 44 },
+          { header: 'Pagado', width: 44 },
+          { header: 'Debe', width: 44 },
         ];
 
         const pageWidth =
@@ -538,16 +542,15 @@ export class ClientsService {
           }
         }
 
-        function drawRow(cli, y: number) {
-          let x = startX;
-          const row = [
+        function getRow(cli: (typeof clientsReports)[number]): string[] {
+          return [
             cli.name,
             cli.address,
             // cli.rif,
             cli.phone,
             // cli.zone,
             cli.block ? cli.block.name : 'N/A',
-            cli.lastInvoiceControlNumber,
+            cli.invoiceControlNumbers,
             cli.lastInvoiceDispatchDate
               ? cli.lastInvoiceDispatchDate.toISOString().slice(0, 10)
               : '',
@@ -555,14 +558,30 @@ export class ClientsService {
             `${formatNumberWithDots(cli.totalPaid)} $`,
             `${formatNumberWithDots(cli.debt)} $`,
           ];
+        }
 
+        function measureRowHeight(row: string[]): number {
+          doc.font('Helvetica').fontSize(8);
+          const contentHeight = Math.max(
+            ...row.map((value, i) =>
+              doc.heightOfString(value, {
+                width: columns[i].width - 4,
+                align: 'center',
+              }),
+            ),
+          );
+          return Math.max(rowHeight, contentHeight + 8);
+        }
+
+        function drawRow(row: string[], y: number, height: number) {
+          let x = startX;
           doc.font('Helvetica').fontSize(8).fillColor('black');
           for (let i = 0; i < columns.length; i++) {
-            doc.text(row[i], x + 2, y + 5, {
-              width: columns[i].width,
+            doc.text(row[i], x + 2, y + 4, {
+              width: columns[i].width - 4,
               align: 'center',
             });
-            drawCellBorder(x, y, columns[i].width, rowHeight);
+            drawCellBorder(x, y, columns[i].width, height);
             x += columns[i].width;
           }
         }
@@ -578,14 +597,16 @@ export class ClientsService {
         drawHeaders(startY);
         startY += rowHeight;
         for (const cli of clientsReports) {
-          if (startY + rowHeight > maxY) {
+          const row = getRow(cli);
+          const currentRowHeight = measureRowHeight(row);
+          if (startY + currentRowHeight > maxY) {
             doc.addPage();
             startY = 20;
             drawHeaders(startY);
             startY += rowHeight;
           }
-          drawRow(cli, startY);
-          startY += rowHeight;
+          drawRow(row, startY, currentRowHeight);
+          startY += currentRowHeight;
         }
 
         doc.end();
